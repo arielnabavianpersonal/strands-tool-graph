@@ -6,50 +6,22 @@ from strands import Agent
 from strands.middleware import InvokeModelContext
 
 from strands_tool_graph import ToolGraph, ToolGraphAdvisor, _values
-from strands_tool_graph._prompts import CandidateScore, GoalSelection, GraphAdvice, ToolDependencies, ToolDependency
-from tests.support import ScriptedModel, call_message, make_tool, shop_graph, shop_tools, text_message
-
-ASK = "Please refund my order. My email is ana@shop.test. The reason is damage."
-ADVICE_TAG = "<tool_graph_advice>"
-
-
-def finds_user_then_finishes(messages, tools):
-    has_result = any("toolResult" in block for message in messages for block in message["content"])
-    return text_message("done") if has_result else call_message(("find_user", {"email": "ana@shop.test"}))
-
-
-def answers(goals=("refund_order",), score=8):
-    return {
-        "GoalSelection": lambda prompt: GoalSelection(goals=list(goals)),
-        "CandidateScore": lambda prompt: CandidateScore(score=score, reason="It finds the user id."),
-        "GraphAdvice": lambda prompt: GraphAdvice(feedback="Find the user first.", recommended_action="find_user"),
-    }
-
-
-SHOP_DEPENDENCIES = {
-    "find_user": ("find_user", "list_orders", "user_id"),
-    "list_orders": ("list_orders", "refund_order", "order_id"),
-}
-
-
-def shop_dependencies(prompt):
-    focus = prompt.split("Focus tool:\n- ", 1)[1].split(":", 1)[0]
-    if focus not in SHOP_DEPENDENCIES:
-        return ToolDependencies(dependencies=[])
-    source, target, field = SHOP_DEPENDENCIES[focus]
-    found = ToolDependency(source=source, target=target, input=field, output=field, confidence=0.9, probe_query="q")
-    return ToolDependencies(dependencies=[found])
-
-
-def focuses(model):
-    return [
-        call["prompt"].split("Focus tool:\n- ", 1)[1].split(":", 1)[0] for call in model.calls_for("ToolDependencies")
-    ]
-
-
-def advised(call):
-    last = call["messages"][-1]
-    return [block["text"] for block in last["content"] if ADVICE_TAG in block.get("text", "")]
+from strands_tool_graph._prompts import CandidateScore, ToolDependencies, ToolDependency
+from tests.support import (
+    ADVICE_TAG,
+    ASK,
+    ScriptedModel,
+    advised,
+    answers,
+    call_message,
+    finds_user_then_finishes,
+    focuses,
+    make_tool,
+    shop_dependencies,
+    shop_graph,
+    shop_tools,
+    text_message,
+)
 
 
 async def test_advice_stays_in_the_conversation_so_later_calls_keep_the_same_prefix():

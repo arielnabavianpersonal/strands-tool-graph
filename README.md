@@ -65,13 +65,13 @@ graph = await ToolGraph.build(tools, base=ToolGraph.load("tool_graph.json"))
 
 `ToolGraphAdvisor` runs before each model call of the agent. For each call, it does these steps:
 
-1. It finds up to three goal tools for the user request. It finds them one time for each request.
+1. It finds up to three goal tools from the conversation. The conversation includes tool results, because some tools relay the user.
 2. It samples `candidates` next actions from the agent's own model, with the same messages and tools.
 3. It calculates a graph value for each candidate and goal (`Q_dp` in the paper). The value comes from value iteration over sets of available inputs.
 4. It marks a candidate as not admissible when a necessary input is missing. It does the same when a tool must supply an input and the value does not occur in the conversation.
 5. It scores each admissible candidate with the selected scorer.
 6. It writes the top rows and the graph evidence as short advice, with one more model call.
-7. It adds the advice to the last user message, for this call only. The advice does not go into `agent.messages`.
+7. It adds the advice to the last user message in `agent.messages`, and the advice stays there. Thus each later call sends the same history, and Claude models that bind their thinking to the history keep that thinking.
 
 | `scorer` | Score | Extra model calls |
 |---|---|---|
@@ -103,7 +103,9 @@ Each model call of the agent adds these model calls:
 - `candidates` calls to the agent's model, with the full conversation.
 - `scorer_samples` calls for each admissible candidate, with the `"llm"` scorer only.
 - One call for the advice.
-- One call for the goals, for each new user request.
+- One call for the goals.
+
+The advice also stays in the history, so each later call sends it again as input tokens.
 
 The first model call also builds the graph. The build makes one model call for each tool, and more calls for the probes when `probe=True`. After a change to the tools, the update makes calls for the new and changed tools only.
 

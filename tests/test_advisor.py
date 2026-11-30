@@ -1,7 +1,9 @@
+import copy
 import logging
 
 import pytest
 from strands import Agent
+from strands.middleware import InvokeModelContext
 
 from strands_tool_graph import ToolGraph, ToolGraphAdvisor, _values
 from strands_tool_graph._prompts import CandidateScore, GoalSelection, GraphAdvice, ToolDependencies, ToolDependency
@@ -50,7 +52,7 @@ def advised(call):
     return [block["text"] for block in last["content"] if ADVICE_TAG in block.get("text", "")]
 
 
-async def test_advice_reaches_each_model_call_but_not_the_history():
+async def test_advice_stays_in_the_conversation_so_later_calls_keep_the_same_prefix():
     model = ScriptedModel(plan=finds_user_then_finishes, answers=answers())
     advisor = ToolGraphAdvisor(shop_graph())
     agent = Agent(model=model, tools=shop_tools(), plugins=[advisor], callback_handler=None)
@@ -63,18 +65,45 @@ async def test_advice_reaches_each_model_call_but_not_the_history():
     [first_advice] = advised(real_calls[0])
     assert '1. find_user(email="ana@shop.test") for goal refund_order: score 0.80' in first_advice
     assert "Recommended next action: find_user" in first_advice
-    assert ADVICE_TAG not in str(agent.messages)
+    assert real_calls[1]["messages"][0] == real_calls[0]["messages"][-1]
+    assert str(agent.messages).count(ADVICE_TAG) == 2
     assert advisor.usage["totalTokens"] > 0
     assert model.calls_for("ToolDependencies") == []
 
 
-async def test_goals_are_inferred_once_per_request():
+async def test_a_repeated_model_call_keeps_one_advice_block():
+    model = ScriptedModel(plan=finds_user_then_finishes, answers=answers())
+    advisor = ToolGraphAdvisor(shop_graph())
+    agent = Agent(model=model, tools=shop_tools(), plugins=[advisor], callback_handler=None)
+    agent.messages.append({"role": "user", "content": [{"text": ASK}]})
+
+    def call_context():
+        return InvokeModelContext(
+            agent=agent,
+            messages=copy.deepcopy(agent.messages),
+            system_prompt=None,
+            tool_specs=agent.tool_registry.get_all_tool_specs(),
+            tool_choice=None,
+            invocation_state={},
+            model=model,
+        )
+
+    first = await advisor._advise(call_context())
+    second = await advisor._advise(call_context())
+
+    assert str(agent.messages).count(ADVICE_TAG) == 1
+    assert first.messages == agent.messages
+    assert second.messages == agent.messages
+
+
+async def test_goals_follow_the_conversation_and_keep_only_graph_tools():
     model = ScriptedModel(plan=finds_user_then_finishes, answers=answers(goals=("refund_order", "drop_table")))
     agent = Agent(model=model, tools=shop_tools(), plugins=[ToolGraphAdvisor(shop_graph())], callback_handler=None)
 
     await agent.invoke_async(ASK)
 
-    assert len(model.calls_for("GoalSelection")) == 1
+    assert len(model.calls_for("GoalSelection")) == 2
+    assert "<conversation>" in model.calls_for("GoalSelection")[1]["prompt"]
     assert "drop_table" not in str(model.calls_for("GraphAdvice"))
 
 

@@ -5,8 +5,8 @@ from collections.abc import Mapping
 from typing import Any, TypeVar
 
 from pydantic import BaseModel
+from strands import Agent
 from strands.models import Model
-from strands.types.content import Messages
 from strands.types.event_loop import Usage
 
 OutputT = TypeVar("OutputT", bound=BaseModel)
@@ -44,16 +44,12 @@ async def ask(
     output_type: type[OutputT],
     meter: UsageMeter,
 ) -> OutputT:
-    messages: Messages = [{"role": "user", "content": [{"text": prompt}]}]
-    output: Any = None
-    usage = StreamUsage()
-    async for event in model.structured_output(output_type, messages, system_prompt=system_prompt):
-        usage.observe(event)
-        output = event.get("output", output)
-    meter.add(usage.total)
-    if not isinstance(output, output_type):
+    agent = Agent(model=model, system_prompt=system_prompt, callback_handler=None, structured_output_model=output_type)
+    result = await agent.invoke_async(prompt)
+    meter.add(result.metrics.accumulated_usage)
+    if not isinstance(result.structured_output, output_type):
         raise ValueError(f"model returned no {output_type.__name__}")
-    return output
+    return result.structured_output
 
 
 class StreamUsage:

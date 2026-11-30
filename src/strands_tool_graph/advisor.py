@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import html
 import logging
@@ -49,6 +50,8 @@ _MAX_ALTERNATIVES = 16
 _GOAL_CACHE_SIZE = 64
 _SCORE_SCALE = 10
 _HEADER = "Advice from a dependency graph of your tools. You still choose the next action."
+_ADVICE_OPEN = "<tool_graph_advice>"
+_ADVICE_CLOSE = "</tool_graph_advice>"
 
 logger = logging.getLogger(__name__)
 
@@ -137,7 +140,7 @@ class ToolGraphAdvisor(Plugin):
         except Exception as error:
             logger.warning("error=<%s> | tool graph advice failed | the model call proceeds without advice", error)
             return context
-        return _with_advice(context, text) if text else context
+        return _keep_advice(context, text) if text else context
 
     async def _advice(self, context: InvokeModelContext) -> str | None:
         state = DecisionState.from_messages(context.messages)
@@ -222,9 +225,9 @@ class ToolGraphAdvisor(Plugin):
             logger.warning("path=<%s>, error=<%s> | cannot write the tool graph file", self._graph_file, error)
 
     async def _goals(self, graph: ToolGraph, state: DecisionState, model: Model) -> tuple[str, ...]:
-        if not state.request.strip():
+        if not state.transcript.strip():
             return ()
-        key = hashlib.sha256(f"{graph.version}\n{state.request}".encode()).hexdigest()
+        key = hashlib.sha256(f"{graph.version}\n{state.transcript}".encode()).hexdigest()
         with self._lock:
             cached = self._goal_cache.get(key)
             if cached is not None:
@@ -332,8 +335,13 @@ def _prior(values: DependencyValues, candidate: Candidate, goal: str) -> float |
 def _needs_advice(context: InvokeModelContext) -> bool:
     forced = isinstance(context.tool_choice, Mapping) and "tool" in context.tool_choice
     stateful = getattr(context.model, "stateful", False)
-    has_turn = bool(context.messages) and context.messages[-1]["role"] == "user"
-    return bool(context.tool_specs) and has_turn and not forced and not stateful
+    history = context.agent.messages
+    open_turn = bool(history) and history[-1]["role"] == "user" and not _has_advice(history[-1])
+    return bool(context.tool_specs) and open_turn and not forced and not stateful
+
+
+def _has_advice(message: Message) -> bool:
+    return any(block.get("text", "").lstrip().startswith(_ADVICE_OPEN) for block in message["content"])
 
 
 def _pagerank_score(candidate: Candidate, ranks: Mapping[str, float]) -> float:
@@ -374,21 +382,36 @@ def _describe_row(index: int, row: _Row) -> str:
 def _render(lines: Sequence[str], advice: GraphAdvice) -> str:
     return "\n".join(
         [
-            "<tool_graph_advice>",
+            _ADVICE_OPEN,
             _HEADER,
             "Ranked options:",
             *lines,
             f"Feedback: {html.escape(advice.feedback.strip(), quote=False)}",
             f"Recommended next action: {html.escape(advice.recommended_action.strip(), quote=False)}",
-            "</tool_graph_advice>",
+            _ADVICE_CLOSE,
         ]
     )
 
 
-def _with_advice(context: InvokeModelContext, text: str) -> InvokeModelContext:
-    messages = list(context.messages)
-    last = messages[-1]
-    separator = "\n\n" if any("text" in block for block in last["content"]) else ""
+def _keep_advice(context: InvokeModelContext, text: str) -> InvokeModelContext:
+    history = context.agent.messages
+    latest = history[-1]
+    index = _call_index(context.messages, latest.get("tracking_id"))
+    if index < 0:
+        return context
+    position = len(latest["content"])
+    separator = "\n\n" if any("text" in block for block in latest["content"]) else ""
     block: ContentBlock = {"text": f"{separator}{text}"}
-    messages[-1] = cast(Message, {**last, "content": [*last["content"], block]})
-    return context.replace(messages=messages, dynamic_trailing_blocks=context.dynamic_trailing_blocks + 1)
+    latest["content"].append(block)
+    messages = list(context.messages)
+    call_message = messages[index]
+    content = [*call_message["content"][:position], copy.deepcopy(block), *call_message["content"][position:]]
+    messages[index] = cast(Message, {**call_message, "content": content})
+    return context.replace(messages=messages)
+
+
+def _call_index(messages: Sequence[Message], tracking_id: str | None) -> int:
+    if tracking_id is None:
+        last = len(messages) - 1
+        return last if last >= 0 and messages[last].get("tracking_id") is None else -1
+    return next((index for index, message in enumerate(messages) if message.get("tracking_id") == tracking_id), -1)

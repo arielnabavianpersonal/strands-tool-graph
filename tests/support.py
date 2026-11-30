@@ -77,11 +77,8 @@ class ScriptedModel(Model):
     async def structured_output(
         self, output_model: type[BaseModel], prompt: Messages, system_prompt: str | None = None, **kwargs: Any
     ) -> AsyncGenerator[Any, None]:
-        text = "\n".join(block.get("text", "") for message in prompt for block in message["content"])
-        self.structured_calls.append({"type": output_model.__name__, "prompt": text, "system_prompt": system_prompt})
-        answer = self.answers[output_model.__name__](text)
-        yield {"event": {"metadata": {"usage": self._usage(), "metrics": {"latencyMs": 0}}}}
-        yield {"output": answer}
+        raise NotImplementedError("ScriptedModel answers structured output through its tool")
+        yield
 
     async def stream(
         self,
@@ -94,8 +91,18 @@ class ScriptedModel(Model):
         **kwargs: Any,
     ) -> AsyncGenerator[Any, None]:
         tools = [spec["name"] for spec in tool_specs or []]
-        self.stream_calls.append({"messages": copy.deepcopy(messages), "tools": tools, "system_prompt": system_prompt})
-        for event in _events(self.plan(messages, tools), self._usage()):
+        answer_type = next((name for name in tools if name in self.answers), None)
+        if answer_type is None:
+            self.stream_calls.append(
+                {"messages": copy.deepcopy(messages), "tools": tools, "system_prompt": system_prompt}
+            )
+            message = self.plan(messages, tools)
+        else:
+            text = "\n".join(block.get("text", "") for item in messages for block in item["content"])
+            self.structured_calls.append({"type": answer_type, "prompt": text, "system_prompt": system_prompt})
+            answer = self.answers[answer_type](text)
+            message = call_message((answer_type, answer.model_dump()))
+        for event in _events(message, self._usage()):
             yield event
 
     def _usage(self) -> dict[str, int]:
